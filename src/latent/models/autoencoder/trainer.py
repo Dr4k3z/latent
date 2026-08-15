@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor
 
 from latent.models.autoencoder.model import AutoEncoder
-from latent.training.protocol import TrainStepResult
+from latent.training.protocols import TrainStepResult
+from latent.training.regularization import LatentRegularizer
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,12 +49,17 @@ class AutoEncoderTrainStep[BatchT]:
         model: AutoEncoder,
         optimizer: torch.optim.Optimizer,
         loss_fn: Callable[[Tensor, Tensor], Tensor],
-        batch_fn: Callable[[BatchT], AutoEncoderBatch],
+        batch_fn: Callable[
+            [BatchT],
+            AutoEncoderBatch,
+        ],
+        regularizers: Sequence[LatentRegularizer] = (),
     ) -> None:
         self.model = model
         self.optimizer = optimizer
         self.loss_fn = loss_fn
         self.batch_fn = batch_fn
+        self.regularizers = regularizers
 
     def __call__(
         self,
@@ -62,15 +68,33 @@ class AutoEncoderTrainStep[BatchT]:
     ) -> TrainStepResult:
         self.model.train()
 
-        prepared_batch = self.batch_fn(batch)
+        prepared = self.batch_fn(batch)
 
-        x = prepared_batch.input.to(device)
-        target = prepared_batch.target.to(device)
+        x = prepared.input.to(device)
+        target = prepared.target.to(device)
 
         self.optimizer.zero_grad(set_to_none=True)
 
-        output = self.model(x)
-        loss = self.loss_fn(output, target)
+        corrupted = self.model.noiser(x)
+        assert isinstance(corrupted, Tensor)
+
+        latent = self.model.encode(corrupted)
+        reconstruction = self.model.decode(latent)
+
+        reconstruction_loss = self.loss_fn(
+            reconstruction,
+            target,
+        )
+
+        regularization_loss = torch.zeros(
+            (),
+            device=device,
+        )
+
+        for regularizer in self.regularizers:
+            regularization_loss = regularization_loss + regularizer(latent)
+
+        loss = reconstruction_loss + regularization_loss
 
         loss.backward()
         self.optimizer.step()
@@ -79,6 +103,8 @@ class AutoEncoderTrainStep[BatchT]:
             batch_size=x.size(0),
             metrics={
                 "loss": float(loss.item()),
+                "reconstruction_loss": float(reconstruction_loss.item()),
+                "regularization_loss": float(regularization_loss.item()),
             },
         )
 

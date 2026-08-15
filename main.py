@@ -15,7 +15,8 @@ from latent.models.autoencoder.trainer import (
     encode_dataset,
     flattened_autoencoder_batch,
 )
-from latent.training.protocol import train_one_epoch
+from latent.training.protocols import train_one_epoch
+from latent.training.regularization import KLRegularizer
 from latent.utils.noise import GaussianNoise
 
 type FashionSample = tuple[Tensor, int]
@@ -138,19 +139,7 @@ if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     experiments = {
-        "Dense": (
-            dense,
-            flattened_autoencoder_batch,
-        ),
-        "Dense + Denoising": (
-            dense_denoising,
-            flattened_autoencoder_batch,
-        ),
-        "Convolutional": (
-            convolutional,
-            autoencoder_batch,
-        ),
-        "Convolutional + Denoising": (
+        "AE_CONV_GAUSSIAN_KL": (
             convolutional_denoising,
             autoencoder_batch,
         ),
@@ -171,6 +160,7 @@ if __name__ == "__main__":
             optimizer=optimizer,
             loss_fn=loss_fn,
             batch_fn=batch_fn,
+            regularizers=(KLRegularizer(weight=1e-3),),
         )
 
         for epoch in range(10):
